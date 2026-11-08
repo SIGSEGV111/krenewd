@@ -91,6 +91,66 @@ static TString GetKerberosTicketCache()
 	}
 }
 
+static bool GetTicketTimes(const TString& principal, TTime& expiration, TTime& renew_until)
+{
+	krb5_context context;
+	if(krb5_init_context(&context) != 0)
+		return false;
+
+	try
+	{
+		krb5_ccache cache;
+		if(krb5_cc_default(context, &cache) != 0)
+		{
+			krb5_free_context(context);
+			return false;
+		}
+
+		try
+		{
+			krb5_principal krb_principal;
+			auto cstr_principal = principal.MakeCStr();
+			if(krb5_parse_name(context, cstr_principal.get(), &krb_principal) != 0)
+			{
+				krb5_cc_close(context, cache);
+				krb5_free_context(context);
+				return false;
+			}
+
+			krb5_creds mcreds, creds;
+			memset(&mcreds, 0, sizeof(mcreds));
+			memset(&creds, 0, sizeof(creds));
+			mcreds.client = krb_principal;
+			if(krb5_cc_retrieve_cred(context, cache, 0, &mcreds, &creds) != 0)
+			{
+				krb5_free_principal(context, krb_principal);
+				krb5_cc_close(context, cache);
+				krb5_free_context(context);
+				return false;
+			}
+
+			expiration = TTime::ConvertFrom(EUnit::SECONDS, (s64_t)creds.times.endtime);
+			renew_until = TTime::ConvertFrom(EUnit::SECONDS, (s64_t)creds.times.renew_till);
+
+			krb5_free_creds(context, &creds);
+			krb5_free_principal(context, krb_principal);
+			krb5_cc_close(context, cache);
+			krb5_free_context(context);
+			return true;
+		}
+		catch(...)
+		{
+			krb5_cc_close(context, cache);
+			throw;
+		}
+	}
+	catch(...)
+	{
+		krb5_free_context(context);
+		throw;
+	}
+}
+
 static void LogMessage(TString msg)
 {
 	if(journal)
@@ -151,11 +211,14 @@ static bool IsSessionAlive(const TString& session_id)
 	return b;
 }
 
-static bool RenewTicket(const TString& principal)
+static bool RenewTicket(const TString& principal, const bool suppress_errors = false)
 {
 	if(verbose) LogMessage(U"renewing ticket ... ");
-	const bool status = TProcess::ExecuteWithStatus(U"/usr/bin/kinit", { U"-R", principal }) == 0;
+	TString stdout, stderr;
+	const bool status = TProcess::ExecuteWithStatus(U"/usr/bin/kinit", { U"-R", principal }, nullptr, &stdout, &stderr) == 0;
 	if(verbose) LogMessage(status ? U"OK\n" : U"FAILED\n");
+	if((verbose || !status) && !suppress_errors)
+		LogMessage(U"stdout:\n%s\nstderr:\n%s\n", stdout, stderr);
 	return status;
 }
 
@@ -250,8 +313,10 @@ int main(int argc, char* argv[])
 	bool no_block = false;
 	bool trace = false;
 	bool owns_ticket_cache = true;
+	bool suppress_initial_errors = false;
 	int exit_code = 0;
 	TTime renew_interval;
+	s64_t renew_margin = 60;
 
 	try
 	{
@@ -283,6 +348,8 @@ int main(int argc, char* argv[])
 				TFlagArgument(&trace, 't', U"trace", U"KRENEWD_TRACE", U"Enable trace output from kinit for debugging. (KRENEWD_TRACE)"),
 				TFlagArgument(&no_lock, 'l', U"no-lock", U"KRENEWD_NOLOCK", U"Ignore the singleton lock, allowing multiple instances to run simultaneously. (KRENEWD_NOLOCK)"),
 				TFlagArgument(&no_block, 'b', U"no-block", U"KRENEWD_NOBLOCK", U"Proceed without blocking if the initial ticket acquisition fails. (KRENEWD_NOBLOCK)"),
+				TFlagArgument(&suppress_initial_errors, 'S', U"suppress-initial-errors", U"KRENEWD_SUPPRESS_INITIAL_ERRORS", U"Suppress initial ticket errors when no keytab is found. Intended for login shells where the user may not have a keytab. (KRENEWD_SUPPRESS_INITIAL_ERRORS)"),
+				TIntegerArgument(&renew_margin, 0U, U"renew-margin", U"KRENEWD_RENEW_MARGIN", true, false, U"Set the time margin (in seconds) before ticket expiry at which the next renewal is scheduled. Default is 60 seconds. (KRENEWD_RENEW_MARGIN)"),
 				TPathArgument(&keytab, 'k', U"keytab", U"KRENEWD_KEYTAB", true, false, U"Specify the keytab file to use for authentication. If not specified, the keytab will be auto-detected. (KRENEWD_KEYTAB)"),
 				TPathArgument(&lock_dir, 0U, U"lock-dir", U"KRENEWD_LOCKDIR", true, false, U"Specify the directory in which the singleton lock file is created. Ignored when lock-file is set. Default is /tmp. (KRENEWD_LOCKDIR)"),
 				TPathArgument(&lock_file_override, 0U, U"lock-file", U"KRENEWD_LOCKFILE", true, false, U"Specify the exact singleton lock-file path. This takes precedence over lock-dir. (KRENEWD_LOCKFILE)"),
@@ -372,10 +439,22 @@ int main(int argc, char* argv[])
 			throw shutdown_t();
 		}
 
+		const bool suppress_errors = suppress_initial_errors && keytab.IsEmpty();
+
 		if(lock_acquired)
 		{
-			while( !(RenewTicket(principal) || AcquireNewTicket(principal, keytab)) && !no_block )
-				TFiber::Sleep(5);
+			if(suppress_errors)
+			{
+				// No keytab found and initial errors are suppressed (login shell context).
+				// Try to renew an existing ticket once, but don't acquire a new ticket
+				// (since there's no keytab) and don't block or print errors.
+				RenewTicket(principal, true);
+			}
+			else
+			{
+				while( !(RenewTicket(principal) || AcquireNewTicket(principal, keytab)) && !no_block )
+					TFiber::Sleep(5);
+			}
 		}
 
 		bool run_daemon = foreground;
@@ -408,12 +487,34 @@ int main(int argc, char* argv[])
 
 					if(lock_acquired)
 					{
-						if(!RenewTicket(principal))
-							if(!keytab.IsEmpty())
-								AcquireNewTicket(principal, keytab);
-					}
+						bool success = RenewTicket(principal, suppress_errors);
+						if(!success && !keytab.IsEmpty())
+							success = AcquireNewTicket(principal, keytab);
 
-					TFiber::Sleep(renew_interval);
+						// Schedule the next renewal based on the ticket's expiration time.
+						TTime next_renewal = TTime::Now() + renew_interval; // default fallback
+						if(success)
+						{
+							TTime expiration, renew_until;
+							if(GetTicketTimes(principal, expiration, renew_until))
+							{
+								next_renewal = expiration - TTime(renew_margin, 0);
+								if(verbose)
+									LogMessage(U"ticket expires in %d seconds; next renewal scheduled\n",
+										(expiration - TTime::Now()).ConvertToI(EUnit::SECONDS));
+							}
+						}
+
+						TTime now = TTime::Now();
+						TTime sleep_time = next_renewal - now;
+						if(sleep_time < TTime(0))
+							sleep_time = TTime(0);
+						TFiber::Sleep(sleep_time);
+					}
+					else
+					{
+						TFiber::Sleep(renew_interval);
+					}
 				}
 
 				if(verbose) LogMessage(U"master process terminated => exiting\n");

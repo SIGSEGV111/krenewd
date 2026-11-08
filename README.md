@@ -5,7 +5,7 @@ krenewd - Kerberos ticket refresh daemon
 krenewd [OPTION]...
 
 # DESCRIPTION
-**krenewd** is a daemon designed to automatically renew Kerberos tickets. It monitors a session or process ID and renews Kerberos tickets at defined intervals while the process or session is alive. It can utilize a keytab file to acquire a ticket if no ticket is available at startup.
+**krenewd** is a daemon designed to automatically renew Kerberos tickets. It monitors a session or process ID and renews Kerberos tickets while the process or session is alive. By default, it reads the ticket's expiration time and schedules the next renewal a configurable margin before expiry (see **renew-margin**). It can utilize a keytab file to acquire a ticket if no ticket is available at startup.
 
 # OPTIONS
 Most options can also be configured via environment variables. This can be useful for debugging or when defining global configuration defaults. The environment variables use the same values as the command-line options. However, command-line options take precedence over environment variables. Flags can be unset via `--option-name=false` (only the long form is supported in this case).  
@@ -23,7 +23,10 @@ Specify the login session ID to monitor, defaulting to the current session as de
 Set the process ID to monitor. Specify '0' to disable monitoring. If neither process nor session IDs are provided, the parent process is monitored by default. Overrides **session-id**.
 
 **-i, --interval=\<seconds\>** (*KRENEWD_INTERVAL*)  
-Define the time interval between ticket renewals, in seconds. Default is 200 seconds.
+Define the time interval between ticket renewals, in seconds. This is used as the initial delay before the first renewal and as a fallback when the ticket's expiration time cannot be determined. Default is 200 seconds.
+
+**--renew-margin=\<seconds\>** (*KRENEWD_RENEW_MARGIN*)  
+Set the time margin (in seconds) before ticket expiry at which the next renewal is scheduled. `krenewd` reads the ticket's expiration time and renews it this many seconds before it expires. Default is 300 seconds.
 
 **-d, --destroy** (*KRENEWD_DESTROY*)  
 Destroy the ticket on exit, but only if the lock was acquired during the session or if **no-lock** was specified.
@@ -46,6 +49,9 @@ Allow multiple instances of the daemon to run simultaneously by ignoring the sin
 **-b, --no-block** (*KRENEWD_NOBLOCK*)  
 Proceed without waiting if the initial ticket acquisition/refresh fails.  
 By default, `krenewd` blocks in the foreground until it has acquired/refreshed the ticket for the given principal. If **no-block** is specified, it will *try only once* and then fork into the background. This is important for login shells to avoid blocking the user but still provide a ticket under normal circumstances for following processes. This is crucial when the ticket is used immediately after starting `krenewd` — for example, when the home folder is on a Kerberized NFS share.
+
+**-S, --suppress-initial-errors** (*KRENEWD_SUPPRESS_INITIAL_ERRORS*)  
+Suppress initial ticket errors when no keytab is found. This is intended for login shells where the user may not have a keytab. When this option is set and no keytab is found, `krenewd` will not print the initial ticket acquisition error and will not block; it will simply try to renew an existing ticket once and then continue running in the background.
 
 **-k, --keytab=\<existing path\>** (*KRENEWD_KEYTAB*)  
 Specify a custom path for the keytab file. If not provided, the keytab file will be auto-detected based on the following search order:  
@@ -86,6 +92,8 @@ Boolean variables can take the following values: `true`/`false`, `yes`/`no`, `en
   - **KRENEWD_TRACE** (boolean)  
   - **KRENEWD_NOLOCK** (boolean)  
   - **KRENEWD_NOBLOCK** (boolean)  
+  - **KRENEWD_SUPPRESS_INITIAL_ERRORS** (boolean)  
+  - **KRENEWD_RENEW_MARGIN** (integer)  
   - **KRENEWD_KEYTAB** (filename)  
   - **KRENEWD_LOCKDIR** (directory)  
   - **KRENEWD_LOCKFILE** (filename)  
@@ -95,6 +103,8 @@ Boolean variables can take the following values: `true`/`false`, `yes`/`no`, `en
 - **Shell profile/bashrc**  
 	To run the daemon from your profile or bashrc, include the `--no-block` and `--journal` options:  
 		`krenewd --no-block --verbose --journal >/dev/null 2>\&1 </dev/null`  
+	If the user may not have a keytab, add `--suppress-initial-errors` to avoid printing the initial ticket error on login:  
+		`krenewd --no-block --suppress-initial-errors --verbose --journal >/dev/null 2>\&1 </dev/null`  
 	View log messages via:  
 		`journalctl --user _COMM=krenewd`
 
