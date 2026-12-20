@@ -5,7 +5,6 @@ STD_ENABLE_X86_64_V2 := 1
 USE_EL1 := 1
 CI_ENABLE := 1
 WITH_GTEST := 1
-GTEST_SOURCE_DIR ?= ../el1/submodules/googletest
 
 # Code coverage (llvm source-based instrumentation) for the debug build; the
 # coverage-report target below runs the debug tests and renders llvm-cov output.

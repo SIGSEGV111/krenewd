@@ -1,3 +1,6 @@
 [submodule "submodules/std-make-lib"]
 	path = submodules/std-make-lib
 	url = git@github.com:SIGSEGV111/std-make-lib.git
+[submodule "submodules/googletest"]
+	path = submodules/googletest
+	url = https://github.com/google/googletest.git
