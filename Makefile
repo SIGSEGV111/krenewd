@@ -56,11 +56,15 @@ include submodules/std-make-lib/Makefile.common
 # Code coverage (llvm source-based coverage over the krenewd sources)
 # -----------------------------------------------------------------------------
 
-COVERAGE_DIR := $(DEBUG_DIR)/coverage
-COVERAGE_PROFILE_DIR := $(COVERAGE_DIR)/profiles
-COVERAGE_HTML_DIR := $(COVERAGE_DIR)/html
-COVERAGE_DATA := $(COVERAGE_DIR)/coverage.profdata
-COVERAGE_LCOV := $(COVERAGE_DIR)/coverage.lcov
+# Private report paths for the coverage-report target below. Do not override
+# std-make-lib's COVERAGE_DIR/COVERAGE_PROFDATA/COVERAGE_LCOV here: std-make-lib
+# computes them at include time and its ci coverage-export step depends on the
+# defaults (gen/$(ARCH)/coverage + gen/jenkins/coverage.lcov).
+KRENEWD_COVERAGE_DIR := $(DEBUG_DIR)/coverage
+KRENEWD_COVERAGE_PROFILE_DIR := $(KRENEWD_COVERAGE_DIR)/profiles
+KRENEWD_COVERAGE_HTML_DIR := $(KRENEWD_COVERAGE_DIR)/html
+KRENEWD_COVERAGE_DATA := $(KRENEWD_COVERAGE_DIR)/coverage.profdata
+KRENEWD_COVERAGE_LCOV := $(KRENEWD_COVERAGE_DIR)/coverage.lcov
 KRENEWD_COVERAGE_SOURCES := krenewd.cpp krenewd_core.cpp
 LLVM_PROFDATA ?= llvm-profdata
 LLVM_COV ?= llvm-cov
@@ -74,29 +78,29 @@ check-coverage-tools:
 	command -v "$(LLVM_COV)" >/dev/null
 
 coverage-report: check-coverage-tools build-tests-debug
-	rm -rf -- "$(COVERAGE_PROFILE_DIR)"
-	mkdir -p -- "$(COVERAGE_PROFILE_DIR)"
-	$(RUN_ENV) LLVM_PROFILE_FILE="$(abspath $(COVERAGE_PROFILE_DIR))/%m-%p.profraw" \
+	rm -rf -- "$(KRENEWD_COVERAGE_PROFILE_DIR)"
+	mkdir -p -- "$(KRENEWD_COVERAGE_PROFILE_DIR)"
+	$(RUN_ENV) LLVM_PROFILE_FILE="$(abspath $(KRENEWD_COVERAGE_PROFILE_DIR))/%m-%p.profraw" \
 		"$(TEST_MAIN_DEBUG_FILE)" $(TEST_GTEST_FLAGS)
-	$(LLVM_PROFDATA) merge -sparse "$(COVERAGE_PROFILE_DIR)"/*.profraw -o "$(COVERAGE_DATA)"
+	$(LLVM_PROFDATA) merge -sparse "$(KRENEWD_COVERAGE_PROFILE_DIR)"/*.profraw -o "$(KRENEWD_COVERAGE_DATA)"
 	$(LLVM_COV) report "$(TEST_MAIN_DEBUG_FILE)" \
-		-instr-profile="$(COVERAGE_DATA)" \
+		-instr-profile="$(KRENEWD_COVERAGE_DATA)" \
 		--sources $(KRENEWD_COVERAGE_SOURCES)
-	rm -rf -- "$(COVERAGE_HTML_DIR)"
+	rm -rf -- "$(KRENEWD_COVERAGE_HTML_DIR)"
 	$(LLVM_COV) show "$(TEST_MAIN_DEBUG_FILE)" \
-		-instr-profile="$(COVERAGE_DATA)" \
+		-instr-profile="$(KRENEWD_COVERAGE_DATA)" \
 		-format=html \
-		-output-dir="$(COVERAGE_HTML_DIR)" \
+		-output-dir="$(KRENEWD_COVERAGE_HTML_DIR)" \
 		-show-line-counts-or-regions \
 		-show-instantiations=false \
 		--sources $(KRENEWD_COVERAGE_SOURCES)
 	$(LLVM_COV) export "$(TEST_MAIN_DEBUG_FILE)" \
-		-instr-profile="$(COVERAGE_DATA)" \
+		-instr-profile="$(KRENEWD_COVERAGE_DATA)" \
 		-format=lcov \
 		--sources $(KRENEWD_COVERAGE_SOURCES) \
-		> "$(COVERAGE_LCOV)"
-	@echo "Coverage report: file://$(abspath $(COVERAGE_HTML_DIR))/index.html"
-	@echo "LCOV report: $(abspath $(COVERAGE_LCOV))"
+		> "$(KRENEWD_COVERAGE_LCOV)"
+	@echo "Coverage report: file://$(abspath $(KRENEWD_COVERAGE_HTML_DIR))/index.html"
+	@echo "LCOV report: $(abspath $(KRENEWD_COVERAGE_LCOV))"
 
 ARCH_RPM_NAME := $(RPM_MAIN_ARCH_FILE)
 SRC_RPM_NAME := $(RPM_MAIN_SRC_FILE)
