@@ -6,18 +6,18 @@ USE_EL1 := 1
 CI_ENABLE := 1
 WITH_GTEST := 1
 
-# Code coverage (llvm source-based instrumentation) for the debug build; the
-# coverage-report target below runs the debug tests and renders llvm-cov output.
-WITH_COVERAGE ?= 1
-COVERAGE_CXXFLAGS ?= -fprofile-instr-generate -fcoverage-mapping
+# Coverage uses std-make-lib's built-in pipeline (WITH_COVERAGE defaults to 1
+# when TEST_IDS is set; `make coverage` and `make ci` export LCOV). Keep the
+# report focused on the krenewd sources (drop the test harness) and keep
+# the >=90% line/branch gate from the original test-suite commit. Must be set
+# before the include: std-make-lib assigns these with ?=.
+STD_COVERAGE_IGNORE ?= googletest|/submodules/|usr/include/el1|include/el1/|/test/
+STD_COVERAGE_MIN_PERCENT ?= 90
 
 CXX := clang++
 CXX_STANDARD := gnu++20
 RELEASE_CXXFLAGS := -Os -g -DNDEBUG -flto=auto
 DEBUG_CXXFLAGS := -O0 -g3 -fno-omit-frame-pointer
-ifeq ($(WITH_COVERAGE),1)
-DEBUG_CXXFLAGS += $(COVERAGE_CXXFLAGS)
-endif
 PACKAGE_NAMES :=
 
 BINDIR ?= /usr/bin
@@ -51,56 +51,6 @@ RPM_MAIN_SOURCE_FILES := \
 	krenewd.spec README.md
 
 include submodules/std-make-lib/Makefile.common
-
-# -----------------------------------------------------------------------------
-# Code coverage (llvm source-based coverage over the krenewd sources)
-# -----------------------------------------------------------------------------
-
-# Private report paths for the coverage-report target below. Do not override
-# std-make-lib's COVERAGE_DIR/COVERAGE_PROFDATA/COVERAGE_LCOV here: std-make-lib
-# computes them at include time and its ci coverage-export step depends on the
-# defaults (gen/$(ARCH)/coverage + gen/jenkins/coverage.lcov).
-KRENEWD_COVERAGE_DIR := $(DEBUG_DIR)/coverage
-KRENEWD_COVERAGE_PROFILE_DIR := $(KRENEWD_COVERAGE_DIR)/profiles
-KRENEWD_COVERAGE_HTML_DIR := $(KRENEWD_COVERAGE_DIR)/html
-KRENEWD_COVERAGE_DATA := $(KRENEWD_COVERAGE_DIR)/coverage.profdata
-KRENEWD_COVERAGE_LCOV := $(KRENEWD_COVERAGE_DIR)/coverage.lcov
-KRENEWD_COVERAGE_SOURCES := krenewd.cpp krenewd_core.cpp
-LLVM_PROFDATA ?= llvm-profdata
-LLVM_COV ?= llvm-cov
-
-.PHONY: coverage coverage-report check-coverage-tools
-
-coverage: coverage-report
-
-check-coverage-tools:
-	command -v "$(LLVM_PROFDATA)" >/dev/null
-	command -v "$(LLVM_COV)" >/dev/null
-
-coverage-report: check-coverage-tools build-tests-debug
-	rm -rf -- "$(KRENEWD_COVERAGE_PROFILE_DIR)"
-	mkdir -p -- "$(KRENEWD_COVERAGE_PROFILE_DIR)"
-	$(RUN_ENV) LLVM_PROFILE_FILE="$(abspath $(KRENEWD_COVERAGE_PROFILE_DIR))/%m-%p.profraw" \
-		"$(TEST_MAIN_DEBUG_FILE)" $(TEST_GTEST_FLAGS)
-	$(LLVM_PROFDATA) merge -sparse "$(KRENEWD_COVERAGE_PROFILE_DIR)"/*.profraw -o "$(KRENEWD_COVERAGE_DATA)"
-	$(LLVM_COV) report "$(TEST_MAIN_DEBUG_FILE)" \
-		-instr-profile="$(KRENEWD_COVERAGE_DATA)" \
-		--sources $(KRENEWD_COVERAGE_SOURCES)
-	rm -rf -- "$(KRENEWD_COVERAGE_HTML_DIR)"
-	$(LLVM_COV) show "$(TEST_MAIN_DEBUG_FILE)" \
-		-instr-profile="$(KRENEWD_COVERAGE_DATA)" \
-		-format=html \
-		-output-dir="$(KRENEWD_COVERAGE_HTML_DIR)" \
-		-show-line-counts-or-regions \
-		-show-instantiations=false \
-		--sources $(KRENEWD_COVERAGE_SOURCES)
-	$(LLVM_COV) export "$(TEST_MAIN_DEBUG_FILE)" \
-		-instr-profile="$(KRENEWD_COVERAGE_DATA)" \
-		-format=lcov \
-		--sources $(KRENEWD_COVERAGE_SOURCES) \
-		> "$(KRENEWD_COVERAGE_LCOV)"
-	@echo "Coverage report: file://$(abspath $(KRENEWD_COVERAGE_HTML_DIR))/index.html"
-	@echo "LCOV report: $(abspath $(KRENEWD_COVERAGE_LCOV))"
 
 ARCH_RPM_NAME := $(RPM_MAIN_ARCH_FILE)
 SRC_RPM_NAME := $(RPM_MAIN_SRC_FILE)
